@@ -1,4 +1,4 @@
-# LocalPicGenAI
+# <img src="assets/icons/LocalPicGenAI.png" alt="LocalPicGenAI icon" width="36" align="absmiddle"> LocalPicGenAI
 
 A lightweight, native Linux desktop GUI for AI image generation built with Python and Tkinter, supporting both **Public AI** (OpenAI-compatible image APIs) and **Local AI** (private on-device execution powered by `stable-diffusion.cpp` and GGUF models).
 
@@ -7,7 +7,7 @@ A lightweight, native Linux desktop GUI for AI image generation built with Pytho
 - **Dual Backend Modes:** Switch between **Public AI** (cloud API endpoint + key) and **Local AI** (local `sd-cli` execution with no external cloud dependency).
 - **Hardware Auto-Detection:** Automatically checks for **CUDA** (`nvidia-smi`), then **Vulkan** (`libvulkan` / ICDs / `vulkaninfo`), and falls back to **CPU** when no GPU backend is available.
 - **Interactive Setup Wizard:** Guides first-time setup or reconfiguration, detects hardware, optionally builds `sd-cli`, and downloads the required model files with per-file progress and retry/resume support.
-- **Presets & `.env` Configuration:** Configurable Normal and Preview presets (dimensions, steps, and filename prefixes), output folder path, and theme settings stored in `.env`.
+- **Presets & `.env` Configuration:** Configurable Normal, Preview, and Icon presets (dimensions, steps, and filename prefixes), output folder path, and theme settings stored in `.env`.
 - **Live Stage Progress & Quick Actions:** Tracks conditioning, denoising steps, and VAE decoding in real time, with one-click **View Image** and **Open Folder** via `xdg-open`.
 
 ## Quick Start
