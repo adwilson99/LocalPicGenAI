@@ -37,7 +37,7 @@ As model architectures, quantization, and inference engines advance, the goal is
    pip install -r requirements.txt
    python LocalPicGenAI.py```
 
-   If .env does not exist yet, LocalPicGenAI.py starts setup_wizard.py first and opens the main GUI once setup finishes.
+If .env does not exist yet, LocalPicGenAI.py starts setup_wizard.py first and opens the main GUI once setup finishes.
 
 If .env already exists, it launches gui_generate.py directly.
 
