@@ -1,0 +1,28 @@
+stable-diffusion.cpp/
+
+# Environment & secrets
+.env
+.env-backup
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+
+# Downloaded models, binaries, and generated images
+models/
+outputs/
+*.gguf
+*.safetensors
+*.part
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+.kilo
