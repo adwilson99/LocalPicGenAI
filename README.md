@@ -35,7 +35,7 @@ As model architectures, quantization, and inference engines advance, the goal is
    python3 -m venv venv
    source venv/bin/activate
    pip install -r requirements.txt
-   python LocalPicGenAI.py```
+   python LocalPicGenAI.py
 
 If .env does not exist yet, LocalPicGenAI.py starts setup_wizard.py first and opens the main GUI once setup finishes.
 
@@ -44,31 +44,31 @@ If .env already exists, it launches gui_generate.py directly.
 ## Configuration (.env)
 Copy .env.example to .env or let the Setup Wizard generate it for you:
 
-```BACKEND_MODE: local or public
+   ```BACKEND_MODE: local or public
 
-GPU_BACKEND: cuda, vulkan, or cpu (used when BACKEND_MODE=local)
+   GPU_BACKEND: cuda, vulkan, or cpu (used when BACKEND_MODE=local)
 
-SD_CLI_PATH: Path to the sd-cli binary
+   SD_CLI_PATH: Path to the sd-cli binary
 
-DIFFUSION_MODEL, LLM_ENCODER, VAE_MODEL: Paths to the local model files
+   DIFFUSION_MODEL, LLM_ENCODER, VAE_MODEL: Paths to the local model files
 
-OUTPUT_DIR: Directory where generated PNG images are saved
+   OUTPUT_DIR: Directory where generated PNG images are saved
 
-THEME: UI theme name (e.g., slate_light)
+   THEME: UI theme name (e.g., slate_light)
 
-NORMAL_SIZE, NORMAL_STEPS, NORMAL_PREFIX: Normal mode preset settings
+   NORMAL_SIZE, NORMAL_STEPS, NORMAL_PREFIX: Normal mode preset settings
 
-PREVIEW_SIZE, PREVIEW_STEPS, PREVIEW_PREFIX: Preview mode preset settings
+   PREVIEW_SIZE, PREVIEW_STEPS, PREVIEW_PREFIX: Preview mode preset settings
 
-PUBLIC_API_BASE_URL, PUBLIC_API_KEY, PUBLIC_IMAGE_MODEL: Settings for BACKEND_MODE=public```
+   PUBLIC_API_BASE_URL, PUBLIC_API_KEY, PUBLIC_IMAGE_MODEL: Settings for BACKEND_MODE=public```
 
 ## FAQ
 
-This code is intended to be helpful with minimal fuss.
+  This code is intended to be helpful with minimal fuss.
 
-- **Was this vibe coded?**
-  Yes, it was vibe coded. If you want to write it from scratch, please be my guest!
-- **Does this use Chinese AI models?**
-  Yes, it uses Chinese open-weight AI models, and I don't have a problem with that. Once downloaded, they run 100% locally on your own hardware—if you don't believe me, unplug your Ethernet or turn off Wi-Fi and you can still generate images.
-- **Are there content filters or safety guardrails on the local models?**
-  No. There are no safeguards built into these local models—if you ask for inappropriate images, you will get inappropriate images. **YOU HAVE BEEN WARNED!**
+  - **Was this vibe coded?**
+    Yes, it was vibe coded. If you want to write it from scratch, please be my guest!
+  - **Does this use Chinese AI models?**
+    Yes, it uses Chinese open-weight AI models, and I don't have a problem with that. Once downloaded, they run 100% locally on your own hardware—if you don't believe me, unplug your Ethernet or turn off Wi-Fi and you can still generate images.
+  - **Are there content filters or safety guardrails on the local models?**
+    No. There are no safeguards built into these local models—if you ask for inappropriate images, you will get inappropriate images. **YOU HAVE BEEN WARNED!**
