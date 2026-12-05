@@ -2,6 +2,23 @@
 
 A lightweight, native Linux desktop GUI for AI image generation built with Python and Tkinter, supporting both **Public AI** (OpenAI-compatible image APIs) and **Local AI** (private on-device execution powered by `stable-diffusion.cpp` and GGUF models).
 
+## Project Background
+
+**LocalPicGenAI** is aimed at making local AI image generation practical on everyday consumer hardware while keeping generation times reasonable—ideally around **30 seconds**—without sacrificing decent visual quality. The default open-source models were deliberately chosen for this balance of speed, footprint, and output quality:
+
+- **Diffusion Model:** `z-image-turbo-Q4_K_M.gguf`
+- **LLM Encoder:** `Qwen3-4B-Q4_K_M.gguf`
+- **VAE Model:** `ae.safetensors`
+
+As model architectures, quantization, and inference engines advance, the goal is to keep improving generation speed and image quality while lowering hardware requirements over time—potentially even small enough to run locally on a mobile phone one day.
+
+> **Early Development Notice:** This project is still under heavy active development, though it is designed to work across most Linux distributions.
+
+### Hardware Recommendations
+
+- **Recommended Baseline:** At least **16 GB RAM** paired with either an **NVIDIA** GPU (preferred) or an **AMD** GPU (via **Vulkan**).
+- **CPU Fallback:** CPU execution works out of the box, though you should not expect sub-30-second generation times on CPU alone.
+
 ## Features
 
 - **Dual Backend Modes:** Switch between **Public AI** (cloud API endpoint + key) and **Local AI** (local `sd-cli` execution with no external cloud dependency).
