@@ -45,27 +45,19 @@ If .env already exists, it launches gui_generate.py directly.
 Copy .env.example to .env or let the Setup Wizard generate it for you:
 
    ```BACKEND_MODE: local or public
-
    GPU_BACKEND: cuda, vulkan, or cpu (used when BACKEND_MODE=local)
-
    SD_CLI_PATH: Path to the sd-cli binary
-
    DIFFUSION_MODEL, LLM_ENCODER, VAE_MODEL: Paths to the local model files
-
    OUTPUT_DIR: Directory where generated PNG images are saved
-
    THEME: UI theme name (e.g., slate_light)
-
    NORMAL_SIZE, NORMAL_STEPS, NORMAL_PREFIX: Normal mode preset settings
-
    PREVIEW_SIZE, PREVIEW_STEPS, PREVIEW_PREFIX: Preview mode preset settings
-
-   PUBLIC_API_BASE_URL, PUBLIC_API_KEY, PUBLIC_IMAGE_MODEL: Settings for BACKEND_MODE=public```
+   PUBLIC_API_BASE_URL, PUBLIC_API_KEY, PUBLIC_IMAGE_MODEL: Settings for BACKEND_MODE=public
+   ```
 
 ## FAQ
 
-  This code is intended to be helpful with minimal fuss.
-
+This code is intended to be helpful with minimal fuss.
   - **Was this vibe coded?**
     Yes, it was vibe coded. If you want to write it from scratch, please be my guest!
   - **Does this use Chinese AI models?**
