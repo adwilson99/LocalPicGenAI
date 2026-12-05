@@ -40,6 +40,15 @@ ENV_PATH = os.path.join(BASE_DIR, ".env")
 DEFAULT_ICON_PATH = os.path.join(BASE_DIR, "assets", "icons", "LocalPicGenAI.png")
 ENV = load_env_file(ENV_PATH)
 
+PUBLIC_SIZE_OPTIONS = ["1024x1024", "1024x1536", "1536x1024", "auto"]
+FALLBACK_PUBLIC_MODELS = [
+    "gpt-image-2.6-flare",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.5-flare",
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2",
+]
+
 
 def get_env_path(key: str, default: str) -> str:
     raw = ENV.get(key) or os.environ.get(key) or default
@@ -100,7 +109,7 @@ def load_config():
         "PUBLIC_API_BASE_URL", "https://api.openai.com/v1"
     ).rstrip("/")
     PUBLIC_API_KEY = get_env_str("PUBLIC_API_KEY", "")
-    PUBLIC_IMAGE_MODEL = get_env_str("PUBLIC_IMAGE_MODEL", "gpt-image-1")
+    PUBLIC_IMAGE_MODEL = get_env_str("PUBLIC_IMAGE_MODEL", "gpt-image-2.6-flare")
 
     NORMAL_PRESET = {
         "size": get_env_str("NORMAL_SIZE", "512x512"),
@@ -138,6 +147,17 @@ def format_elapsed(seconds: float) -> str:
     return f"{mins:02d}:{secs:04.1f}"
 
 
+def is_image_model_id(model_id: str) -> bool:
+    mid = model_id.strip().lower()
+    if not mid:
+        return False
+    return (
+        "image" in mid
+        or mid.startswith("dall-e")
+        or mid.startswith("gpt-image")
+    )
+
+
 class ZImageGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -152,6 +172,7 @@ class ZImageGUI:
         self.timer_job = None
         self.last_elapsed = 0.0
         self.last_image_path: str | None = None
+        self._models_fetched_for_key: str | None = None
 
         self.stages = {}
         self.active_stage_key = None
@@ -180,19 +201,44 @@ class ZImageGUI:
             text_widget=self.prompt_text,
         )
 
+    def _get_selected_public_model(self) -> str:
+        chosen = self.model_var.get().strip() if hasattr(self, "model_var") else ""
+        if chosen:
+            return chosen
+        values = list(self.model_combo.cget("values")) if hasattr(self, "model_combo") else []
+        if values:
+            return str(values[0])
+        return PUBLIC_IMAGE_MODEL or FALLBACK_PUBLIC_MODELS[0]
+
     def _refresh_backend_ui(self):
-        if BACKEND_MODE == "public":
-            self.root.title(f"AI Image Generator — Public ({PUBLIC_IMAGE_MODEL})")
-            self.backend_var.set(f"Mode: Public AI ({PUBLIC_IMAGE_MODEL})")
+        is_public = BACKEND_MODE == "public"
+        active_model = self._get_selected_public_model()
+
+        if is_public:
+            self.root.title(f"AI Image Generator — Public ({active_model})")
+            self.backend_var.set(f"Mode: Public AI ({active_model})")
         else:
             self.root.title(
-                f"Local Pic Gen AI tool — Local ({GPU_BACKEND.upper()})"
+                f"Z-Image Turbo Generator — Local ({GPU_BACKEND.upper()})"
             )
             self.backend_var.set(f"Backend: {GPU_BACKEND.upper()}")
 
         self.file_label_var.set(f"Folder: {OUTPUT_DIR}")
-        if hasattr(self, "size_combo"):
-            self.size_combo.configure(values=SIZE_OPTIONS)
+
+        if hasattr(self, "mode_frame") and hasattr(self, "model_frame"):
+            if is_public:
+                self.mode_frame.pack_forget()
+                if not self.model_frame.winfo_ismapped():
+                    self.model_frame.pack(
+                        fill=tk.X, pady=(0, 10), before=self.prompt_frame
+                    )
+            else:
+                self.model_frame.pack_forget()
+                if not self.mode_frame.winfo_ismapped():
+                    self.mode_frame.pack(
+                        fill=tk.X, pady=(0, 10), before=self.prompt_frame
+                    )
+
         if hasattr(self, "normal_rb"):
             self.normal_rb.configure(
                 text=f"Normal ({NORMAL_PRESET['size']}, {NORMAL_PRESET['steps']} steps)"
@@ -205,6 +251,129 @@ class ZImageGUI:
             self.icon_rb.configure(
                 text=f"Icon ({ICON_PRESET['size']}, {ICON_PRESET['steps']} steps)"
             )
+
+        if hasattr(self, "size_combo"):
+            if is_public:
+                self.size_combo.configure(values=PUBLIC_SIZE_OPTIONS)
+                if self.size_var.get().strip() not in PUBLIC_SIZE_OPTIONS:
+                    self.size_var.set("1024x1024")
+            else:
+                self.size_combo.configure(values=SIZE_OPTIONS)
+                if self.size_var.get().strip() in PUBLIC_SIZE_OPTIONS:
+                    self._apply_mode()
+
+        if hasattr(self, "steps_entry"):
+            if is_public:
+                self.steps_var.set("1")
+                self.steps_entry.configure(state="disabled")
+            else:
+                self.steps_entry.configure(state="normal")
+
+        if is_public and PUBLIC_API_KEY:
+            cache_key = f"{PUBLIC_API_BASE_URL}|{PUBLIC_API_KEY}"
+            if self._models_fetched_for_key != cache_key:
+                self.refresh_public_models(silent=True)
+
+    def refresh_public_models(self, silent: bool = False):
+        if BACKEND_MODE != "public":
+            return
+        if not PUBLIC_API_KEY:
+            self.model_combo.configure(values=FALLBACK_PUBLIC_MODELS)
+            self.model_status_var.set("No API key set; showing defaults")
+            if not silent:
+                messagebox.showwarning(
+                    "Missing API Key",
+                    "Set PUBLIC_API_KEY in .env or via Setup Wizard to query available models.",
+                )
+            return
+
+        self.model_status_var.set("Fetching models...")
+        if hasattr(self, "refresh_models_btn"):
+            self.refresh_models_btn.configure(state=tk.DISABLED)
+
+        base_url = PUBLIC_API_BASE_URL
+        api_key = PUBLIC_API_KEY
+        preferred = self.model_var.get().strip() or PUBLIC_IMAGE_MODEL
+
+        def _worker():
+            models: list[str] = []
+            err_text: str | None = None
+            try:
+                url = f"{base_url}/models"
+                req = urllib.request.Request(
+                    url,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+
+                raw_items = data.get("data") or []
+                seen: set[str] = set()
+                for item in raw_items:
+                    mid = str(item.get("id") or "").strip()
+                    if is_image_model_id(mid) and mid not in seen:
+                        seen.add(mid)
+                        models.append(mid)
+            except urllib.error.HTTPError as exc:
+                err_text = f"HTTP {exc.code}"
+            except Exception as exc:
+                err_text = str(exc)
+
+            self.root.after(
+                0,
+                self._apply_fetched_models,
+                f"{base_url}|{api_key}",
+                models,
+                preferred,
+                err_text,
+                silent,
+            )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_fetched_models(
+        self,
+        cache_key: str,
+        models: list[str],
+        preferred: str,
+        err_text: str | None,
+        silent: bool,
+    ):
+        if hasattr(self, "refresh_models_btn"):
+            self.refresh_models_btn.configure(state=tk.NORMAL)
+
+        if models:
+            self._models_fetched_for_key = cache_key
+            self.model_combo.configure(values=models)
+            selected = preferred if preferred in models else models[0]
+            self.model_var.set(selected)
+            self.model_status_var.set(f"{len(models)} image model(s) available")
+        else:
+            self.model_combo.configure(values=FALLBACK_PUBLIC_MODELS)
+            selected = (
+                preferred
+                if preferred in FALLBACK_PUBLIC_MODELS
+                else FALLBACK_PUBLIC_MODELS[0]
+            )
+            self.model_var.set(selected)
+            if err_text:
+                self.model_status_var.set(f"Using defaults ({err_text})")
+                if not silent:
+                    messagebox.showwarning(
+                        "Model List Notice",
+                        f"Could not list models from API ({err_text}). Using defaults.",
+                    )
+            else:
+                self.model_status_var.set("No image models returned; using defaults")
+
+        self._on_public_model_changed()
+
+    def _on_public_model_changed(self, _event=None):
+        if BACKEND_MODE == "public":
+            active_model = self._get_selected_public_model()
+            self.root.title(f"AI Image Generator — Public ({active_model})")
+            self.backend_var.set(f"Mode: Public AI ({active_model})")
 
     def _build_ui(self):
         main = ttk.Frame(self.root, padding=14)
@@ -224,13 +393,13 @@ class ZImageGUI:
             command=self.open_setup_wizard,
         ).pack(side=tk.RIGHT)
 
-        # Mode selector
-        mode_frame = ttk.LabelFrame(main, text="Mode", padding=10)
-        mode_frame.pack(fill=tk.X, pady=(0, 10))
+        # Mode selector (Local AI mode)
+        self.mode_frame = ttk.LabelFrame(main, text="Mode", padding=10)
+        self.mode_frame.pack(fill=tk.X, pady=(0, 10))
 
         self.mode_var = tk.StringVar(value="preview")
         self.normal_rb = ttk.Radiobutton(
-            mode_frame,
+            self.mode_frame,
             text=f"Normal ({NORMAL_PRESET['size']}, {NORMAL_PRESET['steps']} steps)",
             value="normal",
             variable=self.mode_var,
@@ -239,7 +408,7 @@ class ZImageGUI:
         self.normal_rb.pack(side=tk.LEFT, padx=(0, 14))
 
         self.preview_rb = ttk.Radiobutton(
-            mode_frame,
+            self.mode_frame,
             text=f"Preview ({PREVIEW_PRESET['size']}, {PREVIEW_PRESET['steps']} steps)",
             value="preview",
             variable=self.mode_var,
@@ -248,7 +417,7 @@ class ZImageGUI:
         self.preview_rb.pack(side=tk.LEFT, padx=(0, 14))
 
         self.icon_rb = ttk.Radiobutton(
-            mode_frame,
+            self.mode_frame,
             text=f"Icon ({ICON_PRESET['size']}, {ICON_PRESET['steps']} steps)",
             value="icon",
             variable=self.mode_var,
@@ -256,12 +425,39 @@ class ZImageGUI:
         )
         self.icon_rb.pack(side=tk.LEFT)
 
+        # Model selector (Public / OpenAI mode)
+        self.model_frame = ttk.LabelFrame(main, text="OpenAI / Public Model", padding=10)
+        self.model_var = tk.StringVar(value=PUBLIC_IMAGE_MODEL)
+        self.model_status_var = tk.StringVar(value="")
+
+        ttk.Label(self.model_frame, text="Model:").pack(side=tk.LEFT, padx=(0, 6))
+        self.model_combo = ttk.Combobox(
+            self.model_frame,
+            textvariable=self.model_var,
+            values=FALLBACK_PUBLIC_MODELS,
+            state="readonly",
+            width=26,
+        )
+        self.model_combo.pack(side=tk.LEFT, padx=(0, 8))
+        self.model_combo.bind("<<ComboboxSelected>>", self._on_public_model_changed)
+
+        self.refresh_models_btn = ttk.Button(
+            self.model_frame,
+            text="Refresh",
+            command=lambda: self.refresh_public_models(silent=False),
+        )
+        self.refresh_models_btn.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(self.model_frame, textvariable=self.model_status_var).pack(
+            side=tk.LEFT
+        )
+
         # Prompt input
-        prompt_frame = ttk.LabelFrame(main, text="Prompt", padding=10)
-        prompt_frame.pack(fill=tk.X, pady=(0, 10))
+        self.prompt_frame = ttk.LabelFrame(main, text="Prompt", padding=10)
+        self.prompt_frame.pack(fill=tk.X, pady=(0, 10))
 
         self.prompt_text = tk.Text(
-            prompt_frame, height=3, wrap=tk.WORD, font=("TkDefaultFont", 10)
+            self.prompt_frame, height=3, wrap=tk.WORD, font=("TkDefaultFont", 10)
         )
         self.prompt_text.pack(fill=tk.X)
         self.prompt_text.insert("1.0", "a beautiful sunset on a tropical beach")
@@ -287,9 +483,8 @@ class ZImageGUI:
             row=0, column=2, sticky=tk.W, padx=(0, 6)
         )
         self.steps_var = tk.StringVar(value=str(PREVIEW_PRESET["steps"]))
-        ttk.Entry(opts_frame, textvariable=self.steps_var, width=6).grid(
-            row=0, column=3
-        )
+        self.steps_entry = ttk.Entry(opts_frame, textvariable=self.steps_var, width=6)
+        self.steps_entry.grid(row=0, column=3)
 
         # Action buttons & timer
         btn_frame = ttk.Frame(main)
@@ -391,6 +586,9 @@ class ZImageGUI:
 
         def _after_wizard():
             load_config()
+            self._models_fetched_for_key = None
+            if hasattr(self, "model_var"):
+                self.model_var.set(PUBLIC_IMAGE_MODEL)
             self._apply_current_theme()
             self._refresh_backend_ui()
             self._apply_mode()
@@ -399,6 +597,14 @@ class ZImageGUI:
         SetupWizard(win, on_complete=_after_wizard)
 
     def _apply_mode(self):
+        if BACKEND_MODE == "public":
+            if self.size_var.get().strip() not in PUBLIC_SIZE_OPTIONS:
+                self.size_var.set("1024x1024")
+            self.steps_var.set("1")
+            if hasattr(self, "steps_entry"):
+                self.steps_entry.configure(state="disabled")
+            return
+
         mode = self.mode_var.get()
         if mode == "preview":
             preset = PREVIEW_PRESET
@@ -408,6 +614,8 @@ class ZImageGUI:
             preset = NORMAL_PRESET
         self.size_var.set(preset["size"])
         self.steps_var.set(str(preset["steps"]))
+        if hasattr(self, "steps_entry"):
+            self.steps_entry.configure(state="normal")
 
     def _open_with_xdg(self, target_path: str):
         try:
@@ -519,19 +727,29 @@ class ZImageGUI:
             return
 
         size_str = self.size_var.get().strip()
-        try:
-            w_str, h_str = re.split(r"[x*]", size_str.lower(), maxsplit=1)
-            width = int(w_str)
-            height = int(h_str)
-            steps = int(self.steps_var.get())
-            if width <= 0 or height <= 0 or steps <= 0:
-                raise ValueError
-        except ValueError:
-            messagebox.showerror(
-                "Invalid Settings",
-                "Select valid dimensions (e.g. 48x48 or 384x384) and a positive integer for steps.",
-            )
-            return
+        if BACKEND_MODE == "public":
+            if size_str not in PUBLIC_SIZE_OPTIONS:
+                messagebox.showerror(
+                    "Invalid Size",
+                    "Select a supported size: 1024x1024, 1024x1536, 1536x1024, or auto.",
+                )
+                return
+            width, height = 1024, 1024
+            steps = 1
+        else:
+            try:
+                w_str, h_str = re.split(r"[x*]", size_str.lower(), maxsplit=1)
+                width = int(w_str)
+                height = int(h_str)
+                steps = int(self.steps_var.get())
+                if width <= 0 or height <= 0 or steps <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror(
+                    "Invalid Settings",
+                    "Select valid dimensions (e.g. 48x48 or 384x384) and a positive integer for steps.",
+                )
+                return
 
         if BACKEND_MODE == "public" and not PUBLIC_API_KEY:
             messagebox.showerror(
@@ -567,9 +785,10 @@ class ZImageGUI:
         self._update_timer()
 
         if BACKEND_MODE == "public":
+            selected_model = self._get_selected_public_model()
             threading.Thread(
                 target=self._run_public_worker,
-                args=(prompt, width, height, output_file),
+                args=(prompt, size_str, selected_model, output_file),
                 daemon=True,
             ).start()
             return
@@ -631,15 +850,15 @@ class ZImageGUI:
         return child_env
 
     def _run_public_worker(
-        self, prompt: str, width: int, height: int, output_file: str
+        self, prompt: str, api_size: str, model_id: str, output_file: str
     ):
         try:
             self.root.after(0, self._set_stage, "conditioning", 50.0, "Sending...", True)
             url = f"{PUBLIC_API_BASE_URL}/images/generations"
             payload = {
-                "model": PUBLIC_IMAGE_MODEL,
+                "model": model_id,
                 "prompt": prompt,
-                "size": f"{width}x{height}",
+                "size": api_size,
             }
             req = urllib.request.Request(
                 url,
@@ -781,7 +1000,6 @@ class ZImageGUI:
 
 
 if __name__ == "__main__":
-    #root = tk.Tk()
     root = tk.Tk(className="LocalPicGenAI")
     app = ZImageGUI(root)
 
