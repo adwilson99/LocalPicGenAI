@@ -62,3 +62,13 @@ PREVIEW_SIZE, PREVIEW_STEPS, PREVIEW_PREFIX: Preview mode preset settings
 
 PUBLIC_API_BASE_URL, PUBLIC_API_KEY, PUBLIC_IMAGE_MODEL: Settings for BACKEND_MODE=public```
 
+## FAQ
+
+This code is intended to be helpful with minimal fuss.
+
+- **Was this vibe coded?**
+  Yes, it was vibe coded. If you want to write it from scratch, please be my guest!
+- **Does this use Chinese AI models?**
+  Yes, it uses Chinese open-weight AI models, and I don't have a problem with that. Once downloaded, they run 100% locally on your own hardware—if you don't believe me, unplug your Ethernet or turn off Wi-Fi and you can still generate images.
+- **Are there content filters or safety guardrails on the local models?**
+  No. There are no safeguards built into these local models—if you ask for inappropriate images, you will get inappropriate images. **YOU HAVE BEEN WARNED!**
