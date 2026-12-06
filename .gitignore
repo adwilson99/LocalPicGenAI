@@ -26,3 +26,15 @@ outputs/
 .idea/
 .DS_Store
 .kilo
+
+
+#flat development
+stable-diffusion/
+flatpak-sources/
+build-dir/
+.flatpak-builder/
+io.github.adwilson99.LocalPicGenAI.yml
+
+
+#tar.gz development
+localpicgenai/

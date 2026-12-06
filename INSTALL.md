@@ -23,13 +23,13 @@ If you choose **Option 2: Local AI** and let the wizard compile `stable-diffusio
 
 ## 2. Install via `localpicgenai-linux-installer.tar.gz`
 
-1. Obtain **`localpicgenai-linux-installer.tar.gz`** from the repository.
+1. Download **`localpicgenai-linux-installer.tar.gz`** from the [GitHub Releases](https://github.com/adwilson99/LocalPicGenAI/releases) page.
 2. Extract the archive and run the Setup Wizard:
 
    ```bash
-   mkdir -p /tmp/lpg-test
-   tar -xzvf localpicgenai-linux-installer.tar.gz -C /tmp/lpg-test
-   python3 /tmp/lpg-test/setup_wizard.py
+   tar -xzvf localpicgenai-linux-installer.tar.gz
+   cd localpicgenai
+   python3 setup_wizard.py
    ```
 
 3. In the wizard:
@@ -53,13 +53,13 @@ If `~/.local/bin` is not on your `PATH`, run the launcher directly:
 ~/.local/bin/localpicgenai
 ```
 
-You can clean up the temporary extraction folder after installation if you no longer need it:
+You can clean up the extracted `localpicgenai/` installer folder and `.tar.gz` archive after installation if you no longer need them:
 
 ```bash
-rm -rf /tmp/lpg-test
+rm -rf localpicgenai localpicgenai-linux-installer.tar.gz
 ```
 
 ## 4. Updating or Re-running Setup
 
-- To reconfigure settings, recompile `sd-cli`, or verify/download missing models, run `python3 /tmp/lpg-test/setup_wizard.py` again (or extract a newer `localpicgenai-linux-installer.tar.gz` and run its `setup_wizard.py`).
+- To reconfigure settings, recompile `sd-cli`, or verify/download missing models, run `python3 ~/.local/share/LocalPicGenAI/setup_wizard.py` (or extract a newer `localpicgenai-linux-installer.tar.gz`, `cd localpicgenai`, and run `python3 setup_wizard.py`).
 - If an error occurs during setup, a **Setup Failed** dialog appears and the details log opens automatically with error output highlighted in red.

@@ -31,13 +31,13 @@ As model architectures, quantization, and inference engines advance, the goal is
 
 ### Recommended: Tarball Installer (`localpicgenai-linux-installer.tar.gz`)
 
-1. Download **`localpicgenai-linux-installer.tar.gz`** from this repository (or its GitHub Releases page).
+1. Download **`localpicgenai-linux-installer.tar.gz`** from the [GitHub Releases](https://github.com/adwilson99/LocalPicGenAI/releases) page.
 2. Extract and run the Setup Wizard:
 
    ```bash
-   mkdir -p /tmp/lpg-test
-   tar -xzvf localpicgenai-linux-installer.tar.gz -C /tmp/lpg-test
-   python3 /tmp/lpg-test/setup_wizard.py
+   tar -xzvf localpicgenai-linux-installer.tar.gz
+   cd localpicgenai
+   python3 setup_wizard.py
    ```
 
 3. After setup finishes, launch the app (ensure `~/.local/bin` is in your `PATH`):
