@@ -38,3 +38,5 @@ io.github.adwilson99.LocalPicGenAI.yml
 
 #tar.gz development
 localpicgenai/
+localpicgenai-linux-installer.tar.gz
+*.tar.gz*.tar.gz
