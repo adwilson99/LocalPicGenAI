@@ -1,25 +1,49 @@
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tkinter as tk
 
 from gui_generate import ZImageGUI, load_config
 
+
+def get_writable_data_dir() -> str:
+    """Resolve a writable directory for user state, models, outputs, and builds."""
+    for env_key in ("LOCALPICGENAI_DATA_DIR", "XDG_DATA_HOME"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            p = Path(os.path.expanduser(raw))
+            return str(p if p.name == "LocalPicGenAI" else p / "LocalPicGenAI")
+
+    if os.environ.get("FLATPAK_ID"):
+        return os.path.expanduser(
+            "~/.var/app/io.github.adwilson99.LocalPicGenAI/data/LocalPicGenAI"
+        )
+
+    cwd = os.getcwd()
+    if cwd and os.access(cwd, os.W_OK):
+        return cwd
+
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ENV_PATH = os.path.join(BASE_DIR, ".env")
+DATA_DIR = get_writable_data_dir()
+ENV_PATH = os.path.join(DATA_DIR, ".env")
 SETUP_WIZARD_PATH = os.path.join(BASE_DIR, "setup_wizard.py")
 
 
 def run_setup_wizard_subprocess() -> int:
     """Run setup_wizard.py in its own process so Tk state is clean before launching the GUI."""
-    proc = subprocess.run([sys.executable, SETUP_WIZARD_PATH], cwd=BASE_DIR)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    proc = subprocess.run([sys.executable, SETUP_WIZARD_PATH], cwd=DATA_DIR)
     return proc.returncode
 
 
 def launch_main_gui():
     """Reload .env configuration and start ZImageGUI."""
     load_config()
-    #root = tk.Tk()
+    # root = tk.Tk()
     root = tk.Tk(className="LocalPicGenAI")
     app = ZImageGUI(root)
     root.mainloop()
@@ -36,7 +60,7 @@ def main():
                 file=sys.stderr,
             )
             print(
-                "Run 'python setup_wizard.py' directly to inspect any errors or try again.",
+                f"Run '{sys.executable} {SETUP_WIZARD_PATH}' directly to inspect any errors or try again.",
                 file=sys.stderr,
             )
             return
