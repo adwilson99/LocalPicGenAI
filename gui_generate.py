@@ -1,15 +1,17 @@
 import base64
 from datetime import datetime
 import json
+import mimetypes
 import os
 import re
 import subprocess
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 import urllib.error
 import urllib.request
+import uuid
 
 from PIL import Image, ImageTk
 from setup_wizard import SetupWizard
@@ -49,6 +51,19 @@ FALLBACK_PUBLIC_MODELS = [
     "gpt-image-2",
 ]
 
+EDIT_INTENSITY_PRESETS = {
+    "subtle": ("Subtle (Keep scene)", 0.40),
+    "balanced": ("Balanced (Moderate edit)", 0.60),
+    "creative": ("Creative (Big change)", 0.80),
+}
+
+EDIT_PROMPT_TEMPLATES = {
+    "Hair color": "change hair color to vibrant pink, keep face, outfit, and background unchanged",
+    "Background": "change background to a clean studio setting, keep main subject and pose unchanged",
+    "Lighting": "adjust lighting to warm golden hour sunlight, keep subject and scene details intact",
+    "Stylize": "restyle as a clean digital illustration while preserving main composition",
+}
+
 
 def get_env_path(key: str, default: str) -> str:
     raw = ENV.get(key) or os.environ.get(key) or default
@@ -71,7 +86,7 @@ def get_env_int(key: str, default: int) -> int:
 
 
 def load_config():
-    global ENV, SD_CLI_PATH, DIFFUSION_MODEL, LLM_ENCODER, VAE_MODEL
+    global ENV, SD_CLI_PATH, DIFFUSION_MODEL, EDIT_DIFFUSION_MODEL, LLM_ENCODER, VAE_MODEL
     global OUTPUT_DIR, THEME, BACKEND_MODE, GPU_BACKEND
     global PUBLIC_API_BASE_URL, PUBLIC_API_KEY, PUBLIC_IMAGE_MODEL
     global NORMAL_PRESET, PREVIEW_PRESET, ICON_PRESET, SIZE_OPTIONS
@@ -85,6 +100,7 @@ def load_config():
         "DIFFUSION_MODEL",
         "~/Documents/Programming/localIMGgen/models/z-image-turbo-Q4_K_M.gguf",
     )
+    EDIT_DIFFUSION_MODEL = get_env_path("EDIT_DIFFUSION_MODEL", "")
     LLM_ENCODER = get_env_path(
         "LLM_ENCODER",
         "~/Documents/Programming/localIMGgen/models/Qwen3-4B-Q4_K_M.gguf",
@@ -139,6 +155,8 @@ CFG_SCALE = 1.0
 SAMPLING_METHOD = "euler"
 FLOW_SHIFT = 3
 THREADS = os.cpu_count() or 4
+DEFAULT_EDIT_STRENGTH = EDIT_INTENSITY_PRESETS["balanced"][1]
+DEFAULT_EDIT_STEPS = 8
 
 
 def format_elapsed(seconds: float) -> str:
@@ -158,21 +176,66 @@ def is_image_model_id(model_id: str) -> bool:
     )
 
 
+def build_multipart_image_edit_body(
+    fields: dict[str, str],
+    file_field: str,
+    file_path: str,
+) -> tuple[bytes, str]:
+    boundary = f"----LocalPicGenAI{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+
+    for key, val in fields.items():
+        if val is None or val == "":
+            continue
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{key}"\r\n\r\n{val}\r\n'.encode(
+                "utf-8"
+            )
+        )
+
+    filename = os.path.basename(file_path)
+    mime_type = mimetypes.guess_type(filename)[0] or "image/png"
+    with open(file_path, "rb") as f:
+        file_bytes = f.read()
+
+    chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+    chunks.append(
+        (
+            f'Content-Disposition: form-data; name="{file_field}"; '
+            f'filename="{filename}"\r\n'
+            f"Content-Type: {mime_type}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    chunks.append(file_bytes)
+    chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+
+    body = b"".join(chunks)
+    content_type = f"multipart/form-data; boundary={boundary}"
+    return body, content_type
+
+
 class ZImageGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.geometry("640x820")
-        self.root.minsize(540, 690)
+        self.root.geometry("680x920")
+        self.root.minsize(580, 740)
 
         self.app_icon: ImageTk.PhotoImage | None = None
         self.photo_image = None
+        self.source_thumb_image = None
         self.process = None
         self.is_running = False
         self.start_time = None
         self.timer_job = None
         self.last_elapsed = 0.0
         self.last_image_path: str | None = None
+        self.source_image_path: str | None = None
+        self.showing_source_preview = False
         self._models_fetched_for_key: str | None = None
+        self._syncing_edit_strength = False
+        self._syncing_task_tabs = False
 
         self.stages = {}
         self.active_stage_key = None
@@ -182,6 +245,7 @@ class ZImageGUI:
         self._apply_current_theme()
         self._refresh_backend_ui()
         self._apply_mode()
+        self._on_task_changed()
 
     def _apply_app_icon(self, icon_path: str = DEFAULT_ICON_PATH):
         if not os.path.isfile(icon_path):
@@ -210,8 +274,140 @@ class ZImageGUI:
             return str(values[0])
         return PUBLIC_IMAGE_MODEL or FALLBACK_PUBLIC_MODELS[0]
 
+    def _is_edit_task(self) -> bool:
+        return hasattr(self, "task_var") and self.task_var.get() == "edit"
+
+    def _sync_task_tab_selection(self):
+        if not hasattr(self, "task_notebook"):
+            return
+        target_idx = 1 if self._is_edit_task() else 0
+        if self.task_notebook.index("current") != target_idx:
+            self._syncing_task_tabs = True
+            try:
+                self.task_notebook.select(target_idx)
+            finally:
+                self._syncing_task_tabs = False
+
+    def _on_task_tab_changed(self, _event=None):
+        if self._syncing_task_tabs or not hasattr(self, "task_notebook"):
+            return
+        selected_task = "edit" if self.task_notebook.index("current") == 1 else "generate"
+        if self.task_var.get() != selected_task:
+            self.task_var.set(selected_task)
+        self._on_task_changed()
+
+    def _on_task_changed(self):
+        self._sync_task_tab_selection()
+        is_edit = self._is_edit_task()
+
+        if is_edit:
+            if not self.source_frame.winfo_ismapped():
+                self.source_frame.pack(
+                    fill=tk.X, pady=(0, 10), before=self.prompt_frame
+                )
+            self.prompt_frame.configure(text="Edit Instructions")
+            self.generate_btn.configure(text="Edit Image")
+            if hasattr(self, "edit_presets_frame") and not self.edit_presets_frame.winfo_ismapped():
+                self.edit_presets_frame.pack(fill=tk.X, pady=(6, 0))
+            if hasattr(self, "edit_tip_lbl") and not self.edit_tip_lbl.winfo_ismapped():
+                self.edit_tip_lbl.pack(anchor=tk.W, pady=(6, 0))
+            if hasattr(self, "strength_lbl"):
+                self.strength_lbl.grid()
+                self.strength_scale.grid()
+                self.strength_val_lbl.grid()
+            if BACKEND_MODE == "local":
+                self.steps_var.set(str(DEFAULT_EDIT_STEPS))
+                if self.source_image_path and os.path.exists(self.source_image_path):
+                    self._apply_source_dimensions_to_combo(self.source_image_path)
+        else:
+            self.source_frame.pack_forget()
+            self.prompt_frame.configure(text="Prompt")
+            self.generate_btn.configure(text="Generate Image")
+            if hasattr(self, "edit_presets_frame"):
+                self.edit_presets_frame.pack_forget()
+            if hasattr(self, "edit_tip_lbl"):
+                self.edit_tip_lbl.pack_forget()
+            if hasattr(self, "strength_lbl"):
+                self.strength_lbl.grid_remove()
+                self.strength_scale.grid_remove()
+                self.strength_val_lbl.grid_remove()
+            self._apply_mode()
+
+        self._update_compare_button_state()
+        self._refresh_backend_ui()
+
+    def _apply_edit_preset(self, preset_key: str):
+        if preset_key not in EDIT_INTENSITY_PRESETS:
+            return
+        _, strength_val = EDIT_INTENSITY_PRESETS[preset_key]
+        self._syncing_edit_strength = True
+        try:
+            self.edit_preset_var.set(preset_key)
+            self.strength_var.set(strength_val)
+            if hasattr(self, "strength_val_var"):
+                self.strength_val_var.set(f"{strength_val:.2f}")
+        finally:
+            self._syncing_edit_strength = False
+        self._update_edit_note_text()
+
+    def _on_strength_changed(self, value: str):
+        try:
+            val = float(value)
+        except ValueError:
+            val = DEFAULT_EDIT_STRENGTH
+        if hasattr(self, "strength_val_var"):
+            self.strength_val_var.set(f"{val:.2f}")
+        if not self._syncing_edit_strength and hasattr(self, "edit_preset_var"):
+            if val <= 0.45:
+                self.edit_preset_var.set("subtle")
+            elif val <= 0.70:
+                self.edit_preset_var.set("balanced")
+            else:
+                self.edit_preset_var.set("creative")
+        self._update_edit_note_text()
+
+    def _update_edit_note_text(self):
+        if not hasattr(self, "edit_note_var"):
+            return
+        if BACKEND_MODE == "public":
+            self.edit_note_var.set(
+                "Public AI mode: sends your source image and instructions to the /images/edits endpoint."
+            )
+            return
+
+        has_dedicated = bool(EDIT_DIFFUSION_MODEL and os.path.exists(EDIT_DIFFUSION_MODEL))
+        model_label = (
+            os.path.basename(EDIT_DIFFUSION_MODEL)
+            if has_dedicated
+            else os.path.basename(DIFFUSION_MODEL)
+        )
+        preset_key = (
+            self.edit_preset_var.get()
+            if hasattr(self, "edit_preset_var")
+            else "balanced"
+        )
+        if preset_key == "subtle":
+            guidance = "Subtle keeps most of the original image; best for color or lighting tweaks."
+        elif preset_key == "creative":
+            guidance = "Creative changes more of the image; background objects may shift."
+        else:
+            guidance = "Balanced edits details; mention items to keep (e.g. background/objects) so they do not drift."
+
+        model_note = (
+            f"Using {model_label}."
+            if has_dedicated
+            else f"Using {model_label} (base generator; background details may shift)."
+        )
+        self.edit_note_var.set(f"{model_note} {guidance}")
+
+    def _apply_template_prompt(self, template_text: str):
+        self.prompt_text.delete("1.0", tk.END)
+        self.prompt_text.insert("1.0", template_text)
+        self.prompt_text.focus_set()
+
     def _refresh_backend_ui(self):
         is_public = BACKEND_MODE == "public"
+        is_edit = self._is_edit_task()
         active_model = self._get_selected_public_model()
 
         if is_public:
@@ -226,18 +422,18 @@ class ZImageGUI:
         self.file_label_var.set(f"Folder: {OUTPUT_DIR}")
 
         if hasattr(self, "mode_frame") and hasattr(self, "model_frame"):
+            anchor = self.source_frame if self.source_frame.winfo_ismapped() else self.prompt_frame
             if is_public:
                 self.mode_frame.pack_forget()
                 if not self.model_frame.winfo_ismapped():
-                    self.model_frame.pack(
-                        fill=tk.X, pady=(0, 10), before=self.prompt_frame
-                    )
+                    self.model_frame.pack(fill=tk.X, pady=(0, 10), before=anchor)
             else:
                 self.model_frame.pack_forget()
-                if not self.mode_frame.winfo_ismapped():
-                    self.mode_frame.pack(
-                        fill=tk.X, pady=(0, 10), before=self.prompt_frame
-                    )
+                if is_edit:
+                    # Hide generate-mode presets while editing to keep the layout compact
+                    self.mode_frame.pack_forget()
+                elif not self.mode_frame.winfo_ismapped():
+                    self.mode_frame.pack(fill=tk.X, pady=(0, 10), before=anchor)
 
         if hasattr(self, "normal_rb"):
             self.normal_rb.configure(
@@ -259,15 +455,39 @@ class ZImageGUI:
                     self.size_var.set("1024x1024")
             else:
                 self.size_combo.configure(values=SIZE_OPTIONS)
-                if self.size_var.get().strip() in PUBLIC_SIZE_OPTIONS:
+                if is_edit and self.source_image_path and os.path.exists(self.source_image_path):
+                    self._apply_source_dimensions_to_combo(self.source_image_path)
+                elif self.size_var.get().strip() in PUBLIC_SIZE_OPTIONS:
                     self._apply_mode()
 
         if hasattr(self, "steps_entry"):
             if is_public:
                 self.steps_var.set("1")
                 self.steps_entry.configure(state="disabled")
+            elif is_edit:
+                self.steps_entry.configure(state="normal")
+                if self.steps_var.get().strip() in ("", "1", str(PREVIEW_PRESET["steps"])):
+                    self.steps_var.set(str(DEFAULT_EDIT_STEPS))
             else:
                 self.steps_entry.configure(state="normal")
+
+        if hasattr(self, "strength_scale"):
+            if is_public:
+                self.strength_scale.configure(state=tk.DISABLED)
+                self.strength_val_var.set("API")
+            else:
+                self.strength_scale.configure(state=tk.NORMAL)
+                self._on_strength_changed(str(self.strength_var.get()))
+
+        if hasattr(self, "use_last_btn"):
+            state = (
+                tk.NORMAL
+                if (self.last_image_path and os.path.exists(self.last_image_path))
+                else tk.DISABLED
+            )
+            self.use_last_btn.configure(state=state)
+
+        self._update_edit_note_text()
 
         if is_public and PUBLIC_API_KEY:
             cache_key = f"{PUBLIC_API_BASE_URL}|{PUBLIC_API_KEY}"
@@ -393,7 +613,18 @@ class ZImageGUI:
             command=self.open_setup_wizard,
         ).pack(side=tk.RIGHT)
 
-        # Mode selector (Local AI mode)
+        # Task tabs (Generate Image | Edit Image)
+        self.task_var = tk.StringVar(value="generate")
+        self.task_notebook = ttk.Notebook(main)
+        self.task_notebook.pack(fill=tk.X, pady=(0, 10))
+
+        self.generate_tab = ttk.Frame(self.task_notebook, padding=(4, 2))
+        self.edit_tab = ttk.Frame(self.task_notebook, padding=(4, 2))
+        self.task_notebook.add(self.generate_tab, text="Generate Image")
+        self.task_notebook.add(self.edit_tab, text="Edit Image")
+        self.task_notebook.bind("<<NotebookTabChanged>>", self._on_task_tab_changed)
+
+        # Mode selector (Local AI generate mode only)
         self.mode_frame = ttk.LabelFrame(main, text="Mode", padding=10)
         self.mode_frame.pack(fill=tk.X, pady=(0, 10))
 
@@ -452,7 +683,59 @@ class ZImageGUI:
             side=tk.LEFT
         )
 
-        # Prompt input
+        # Source image selector (Edit mode)
+        self.source_frame = ttk.LabelFrame(main, text="Source Image", padding=10)
+
+        source_left = ttk.Frame(self.source_frame)
+        source_left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        source_btns = ttk.Frame(source_left)
+        source_btns.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Button(
+            source_btns,
+            text="Browse Image...",
+            command=self.browse_source_image,
+        ).pack(side=tk.LEFT)
+
+        self.use_last_btn = ttk.Button(
+            source_btns,
+            text="Use Last Output",
+            command=self.use_last_output_as_source,
+            state=tk.DISABLED,
+        )
+        self.use_last_btn.pack(side=tk.LEFT, padx=(8, 0))
+
+        self.clear_source_btn = ttk.Button(
+            source_btns,
+            text="Clear",
+            command=self.clear_source_image,
+            state=tk.DISABLED,
+        )
+        self.clear_source_btn.pack(side=tk.LEFT, padx=(8, 0))
+
+        self.source_path_var = tk.StringVar(value="No image selected")
+        ttk.Label(
+            source_left,
+            textvariable=self.source_path_var,
+            wraplength=460,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W)
+
+        self.source_meta_var = tk.StringVar(value="")
+        ttk.Label(source_left, textvariable=self.source_meta_var).pack(
+            anchor=tk.W, pady=(2, 0)
+        )
+
+        self.source_thumb_lbl = ttk.Label(
+            self.source_frame,
+            text="No preview",
+            width=12,
+            anchor=tk.CENTER,
+        )
+        self.source_thumb_lbl.pack(side=tk.RIGHT, padx=(10, 0))
+
+        # Prompt / Edit instructions input
         self.prompt_frame = ttk.LabelFrame(main, text="Prompt", padding=10)
         self.prompt_frame.pack(fill=tk.X, pady=(0, 10))
 
@@ -462,7 +745,43 @@ class ZImageGUI:
         self.prompt_text.pack(fill=tk.X)
         self.prompt_text.insert("1.0", "a beautiful sunset on a tropical beach")
 
-        # Dimensions & steps
+        # Novice-friendly edit presets & prompt templates (shown in Edit mode)
+        self.edit_presets_frame = ttk.Frame(self.prompt_frame)
+
+        intensity_row = ttk.Frame(self.edit_presets_frame)
+        intensity_row.pack(fill=tk.X)
+        ttk.Label(intensity_row, text="Edit Style:").pack(side=tk.LEFT, padx=(0, 8))
+        self.edit_preset_var = tk.StringVar(value="balanced")
+        for key, (label_text, _) in EDIT_INTENSITY_PRESETS.items():
+            ttk.Radiobutton(
+                intensity_row,
+                text=label_text,
+                value=key,
+                variable=self.edit_preset_var,
+                command=lambda k=key: self._apply_edit_preset(k),
+            ).pack(side=tk.LEFT, padx=(0, 12))
+
+        templates_row = ttk.Frame(self.edit_presets_frame)
+        templates_row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(templates_row, text="Quick Ideas:").pack(side=tk.LEFT, padx=(0, 8))
+        for chip_label, tpl_text in EDIT_PROMPT_TEMPLATES.items():
+            ttk.Button(
+                templates_row,
+                text=chip_label,
+                command=lambda txt=tpl_text: self._apply_template_prompt(txt),
+            ).pack(side=tk.LEFT, padx=(0, 6))
+
+        self.edit_tip_lbl = ttk.Label(
+            self.prompt_frame,
+            text=(
+                "Tip: State what to change and what to keep "
+                "(e.g., 'keep the exercise bike and gym background')."
+            ),
+            wraplength=610,
+            justify=tk.LEFT,
+        )
+
+        # Dimensions, steps & edit strength
         opts_frame = ttk.LabelFrame(main, text="Generation Settings", padding=10)
         opts_frame.pack(fill=tk.X, pady=(0, 10))
 
@@ -475,16 +794,46 @@ class ZImageGUI:
             textvariable=self.size_var,
             values=SIZE_OPTIONS,
             state="readonly",
-            width=12,
+            width=14,
         )
-        self.size_combo.grid(row=0, column=1, padx=(0, 18))
+        self.size_combo.grid(row=0, column=1, padx=(0, 14))
 
         ttk.Label(opts_frame, text="Steps:").grid(
             row=0, column=2, sticky=tk.W, padx=(0, 6)
         )
         self.steps_var = tk.StringVar(value=str(PREVIEW_PRESET["steps"]))
         self.steps_entry = ttk.Entry(opts_frame, textvariable=self.steps_var, width=6)
-        self.steps_entry.grid(row=0, column=3)
+        self.steps_entry.grid(row=0, column=3, padx=(0, 14))
+
+        self.strength_lbl = ttk.Label(opts_frame, text="Edit Strength:")
+        self.strength_lbl.grid(row=0, column=4, sticky=tk.W, padx=(0, 6))
+
+        self.strength_var = tk.DoubleVar(value=DEFAULT_EDIT_STRENGTH)
+        self.strength_scale = ttk.Scale(
+            opts_frame,
+            from_=0.10,
+            to=0.95,
+            orient=tk.HORIZONTAL,
+            variable=self.strength_var,
+            command=self._on_strength_changed,
+            length=110,
+        )
+        self.strength_scale.grid(row=0, column=5, padx=(0, 6))
+
+        self.strength_val_var = tk.StringVar(value=f"{DEFAULT_EDIT_STRENGTH:.2f}")
+        self.strength_val_lbl = ttk.Label(
+            opts_frame, textvariable=self.strength_val_var, width=5
+        )
+        self.strength_val_lbl.grid(row=0, column=6, sticky=tk.W)
+
+        self.edit_note_var = tk.StringVar(value="")
+        self.edit_note_lbl = ttk.Label(
+            opts_frame,
+            textvariable=self.edit_note_var,
+            wraplength=610,
+            justify=tk.LEFT,
+        )
+        self.edit_note_lbl.grid(row=1, column=0, columnspan=7, sticky=tk.W, pady=(6, 0))
 
         # Action buttons & timer
         btn_frame = ttk.Frame(main)
@@ -533,6 +882,14 @@ class ZImageGUI:
         )
         self.open_folder_btn.pack(side=tk.LEFT, padx=(8, 0))
 
+        self.compare_btn = ttk.Button(
+            output_actions,
+            text="Show Original",
+            command=self.toggle_before_after,
+            state=tk.DISABLED,
+        )
+        self.compare_btn.pack(side=tk.LEFT, padx=(8, 0))
+
         self.file_label_var = tk.StringVar(value=f"Folder: {OUTPUT_DIR}")
         ttk.Label(
             output_actions, textvariable=self.file_label_var, anchor=tk.E
@@ -570,6 +927,125 @@ class ZImageGUI:
         self.image_label = ttk.Label(self.display_frame, anchor=tk.CENTER)
         self.image_label.pack(fill=tk.BOTH, expand=True)
 
+    def browse_source_image(self):
+        initial_dir = (
+            os.path.dirname(self.source_image_path)
+            if self.source_image_path and os.path.exists(self.source_image_path)
+            else (OUTPUT_DIR if os.path.isdir(OUTPUT_DIR) else os.path.expanduser("~"))
+        )
+        chosen = filedialog.askopenfilename(
+            parent=self.root,
+            title="Select Source Image to Edit",
+            initialdir=initial_dir,
+            filetypes=[
+                ("Image files", "*.png *.jpg *.jpeg *.webp *.bmp"),
+                ("PNG files", "*.png"),
+                ("JPEG files", "*.jpg *.jpeg"),
+                ("WebP files", "*.webp"),
+                ("All files", "*.*"),
+            ],
+        )
+        if chosen:
+            self._set_source_image(chosen)
+
+    def use_last_output_as_source(self):
+        if self.last_image_path and os.path.exists(self.last_image_path):
+            self._set_source_image(self.last_image_path)
+
+    def clear_source_image(self):
+        self.source_image_path = None
+        self.source_thumb_image = None
+        self.source_path_var.set("No image selected")
+        self.source_meta_var.set("")
+        self.source_thumb_lbl.configure(image="", text="No preview")
+        self.clear_source_btn.configure(state=tk.DISABLED)
+        if BACKEND_MODE == "local":
+            self.size_combo.configure(values=SIZE_OPTIONS)
+            self._apply_mode()
+        self._update_compare_button_state()
+
+    def _apply_source_dimensions_to_combo(self, image_path: str):
+        try:
+            with Image.open(image_path) as img:
+                orig_w, orig_h = img.size
+        except Exception:
+            return
+
+        if BACKEND_MODE == "public":
+            dim_str = f"{orig_w}x{orig_h}"
+            if dim_str in PUBLIC_SIZE_OPTIONS:
+                self.size_var.set(dim_str)
+            return
+
+        # Round to nearest multiple of 16 for diffusion / VAE compatibility
+        snapped_w = max(64, (orig_w // 16) * 16)
+        snapped_h = max(64, (orig_h // 16) * 16)
+        dim_str = f"{snapped_w}x{snapped_h}"
+
+        current_values = list(self.size_combo.cget("values"))
+        if dim_str not in current_values:
+            current_values.append(dim_str)
+            self.size_combo.configure(values=current_values)
+        self.size_var.set(dim_str)
+
+    def _set_source_image(self, image_path: str):
+        try:
+            with Image.open(image_path) as img:
+                orig_w, orig_h = img.size
+                thumb = img.copy()
+                thumb.thumbnail((84, 84), Image.Resampling.LANCZOS)
+                self.source_thumb_image = ImageTk.PhotoImage(thumb)
+        except Exception as exc:
+            messagebox.showerror(
+                "Invalid Image",
+                f"Could not open image:\n{image_path}\n\n{exc}",
+            )
+            return
+
+        self.source_image_path = image_path
+        self.source_path_var.set(os.path.basename(image_path))
+        self.source_meta_var.set(f"{orig_w}x{orig_h}  |  {os.path.dirname(image_path)}")
+        self.source_thumb_lbl.configure(image=self.source_thumb_image, text="")
+        self.clear_source_btn.configure(state=tk.NORMAL)
+
+        if self._is_edit_task():
+            self._apply_source_dimensions_to_combo(image_path)
+            if BACKEND_MODE == "local":
+                self.steps_var.set(str(DEFAULT_EDIT_STEPS))
+
+        self._update_compare_button_state()
+
+    def _update_compare_button_state(self):
+        if not hasattr(self, "compare_btn"):
+            return
+        can_compare = (
+            self._is_edit_task()
+            and bool(self.source_image_path and os.path.exists(self.source_image_path))
+            and bool(self.last_image_path and os.path.exists(self.last_image_path))
+        )
+        self.compare_btn.configure(state=tk.NORMAL if can_compare else tk.DISABLED)
+        if not can_compare:
+            self.showing_source_preview = False
+            self.compare_btn.configure(text="Show Original")
+
+    def toggle_before_after(self):
+        if not (self.source_image_path and os.path.exists(self.source_image_path)):
+            return
+        if not (self.last_image_path and os.path.exists(self.last_image_path)):
+            return
+
+        self.showing_source_preview = not self.showing_source_preview
+        if self.showing_source_preview:
+            self._show_image_view(self.source_image_path)
+            self.compare_btn.configure(text="Show Edited")
+            self.file_label_var.set(
+                f"Original: {os.path.basename(self.source_image_path)}"
+            )
+        else:
+            self._show_image_view(self.last_image_path)
+            self.compare_btn.configure(text="Show Original")
+            self.file_label_var.set(os.path.basename(self.last_image_path))
+
     def open_setup_wizard(self):
         if self.is_running:
             messagebox.showinfo(
@@ -605,6 +1081,13 @@ class ZImageGUI:
                 self.steps_entry.configure(state="disabled")
             return
 
+        if self._is_edit_task() and self.source_image_path and os.path.exists(self.source_image_path):
+            self._apply_source_dimensions_to_combo(self.source_image_path)
+            self.steps_var.set(str(DEFAULT_EDIT_STEPS))
+            if hasattr(self, "steps_entry"):
+                self.steps_entry.configure(state="normal")
+            return
+
         mode = self.mode_var.get()
         if mode == "preview":
             preset = PREVIEW_PRESET
@@ -628,8 +1111,13 @@ class ZImageGUI:
             messagebox.showerror("Open Failed", f"Could not open {target_path}:\n{exc}")
 
     def view_image(self):
-        if self.last_image_path and os.path.exists(self.last_image_path):
-            self._open_with_xdg(self.last_image_path)
+        target = (
+            self.source_image_path
+            if self.showing_source_preview and self.source_image_path
+            else self.last_image_path
+        )
+        if target and os.path.exists(target):
+            self._open_with_xdg(target)
 
     def open_output_folder(self):
         os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -683,18 +1171,19 @@ class ZImageGUI:
         self.progress_container.pack_forget()
         self.image_label.pack(fill=tk.BOTH, expand=True)
 
-        img = Image.open(image_path)
-        self.root.update_idletasks()
-        max_w = max(self.image_label.winfo_width() - 10, 200)
-        max_h = max(self.image_label.winfo_height() - 10, 200)
-        resample = (
-            Image.Resampling.NEAREST
-            if max(img.size) <= 64
-            else Image.Resampling.LANCZOS
-        )
-        img.thumbnail((max_w, max_h), resample)
+        with Image.open(image_path) as img:
+            self.root.update_idletasks()
+            max_w = max(self.image_label.winfo_width() - 10, 200)
+            max_h = max(self.image_label.winfo_height() - 10, 200)
+            resample = (
+                Image.Resampling.NEAREST
+                if max(img.size) <= 64
+                else Image.Resampling.LANCZOS
+            )
+            display_img = img.copy()
+            display_img.thumbnail((max_w, max_h), resample)
 
-        self.photo_image = ImageTk.PhotoImage(img)
+        self.photo_image = ImageTk.PhotoImage(display_img)
         self.image_label.configure(image=self.photo_image, text="")
 
     def _update_timer(self):
@@ -713,6 +1202,11 @@ class ZImageGUI:
             self.last_elapsed = time.perf_counter() - self.start_time
             self.timer_var.set(f"Total time: {format_elapsed(self.last_elapsed)}")
 
+    def _resolve_local_diffusion_model(self, is_edit: bool) -> str:
+        if is_edit and EDIT_DIFFUSION_MODEL and os.path.exists(EDIT_DIFFUSION_MODEL):
+            return EDIT_DIFFUSION_MODEL
+        return DIFFUSION_MODEL
+
     def start_generation(self):
         if self.is_running:
             return
@@ -721,10 +1215,26 @@ class ZImageGUI:
         load_config()
         self._refresh_backend_ui()
 
+        is_edit = self._is_edit_task()
         prompt = self.prompt_text.get("1.0", tk.END).strip()
         if not prompt:
-            messagebox.showwarning("Missing Prompt", "Please enter an image prompt.")
+            messagebox.showwarning(
+                "Missing Instructions" if is_edit else "Missing Prompt",
+                "Please enter edit instructions."
+                if is_edit
+                else "Please enter an image prompt.",
+            )
             return
+
+        source_path: str | None = None
+        if is_edit:
+            if not self.source_image_path or not os.path.exists(self.source_image_path):
+                messagebox.showwarning(
+                    "Missing Source Image",
+                    "Select a source image to edit (via Browse Image or Use Last Output).",
+                )
+                return
+            source_path = self.source_image_path
 
         size_str = self.size_var.get().strip()
         if BACKEND_MODE == "public":
@@ -767,15 +1277,20 @@ class ZImageGUI:
         else:
             prefix = NORMAL_PRESET["prefix"]
 
+        if is_edit:
+            prefix = f"{prefix}_edit"
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output_file = os.path.join(OUTPUT_DIR, f"{prefix}_{timestamp}.png")
 
+        self.showing_source_preview = False
+        self.compare_btn.configure(text="Show Original", state=tk.DISABLED)
         self.is_running = True
         self.start_time = time.perf_counter()
         self.last_elapsed = 0.0
         self.generate_btn.config(state=tk.DISABLED)
         self.cancel_btn.config(state=tk.NORMAL)
-        self.status_var.set("Generating...")
+        self.status_var.set("Editing..." if is_edit else "Generating...")
         self.file_label_var.set(f"Saving: {os.path.basename(output_file)}")
         self.timer_var.set("Elapsed: 00:00.0")
 
@@ -788,15 +1303,18 @@ class ZImageGUI:
             selected_model = self._get_selected_public_model()
             threading.Thread(
                 target=self._run_public_worker,
-                args=(prompt, size_str, selected_model, output_file),
+                args=(prompt, size_str, selected_model, output_file, source_path),
                 daemon=True,
             ).start()
             return
 
+        diffusion_model_path = self._resolve_local_diffusion_model(is_edit)
+        strength = round(float(self.strength_var.get()), 2)
+
         cmd = [
             SD_CLI_PATH,
             "--diffusion-model",
-            DIFFUSION_MODEL,
+            diffusion_model_path,
             "--llm",
             LLM_ENCODER,
             "--vae",
@@ -821,6 +1339,9 @@ class ZImageGUI:
             str(THREADS),
             "--vae-tiling",
         ]
+
+        if is_edit and source_path:
+            cmd.extend(["-i", source_path, "--strength", f"{strength:.2f}"])
 
         # Only enable diffusion flash-attn on GPU backends; always allow CPU offload
         if GPU_BACKEND in ("vulkan", "cuda"):
@@ -850,25 +1371,54 @@ class ZImageGUI:
         return child_env
 
     def _run_public_worker(
-        self, prompt: str, api_size: str, model_id: str, output_file: str
+        self,
+        prompt: str,
+        api_size: str,
+        model_id: str,
+        output_file: str,
+        source_path: str | None = None,
     ):
         try:
             self.root.after(0, self._set_stage, "conditioning", 50.0, "Sending...", True)
-            url = f"{PUBLIC_API_BASE_URL}/images/generations"
-            payload = {
-                "model": model_id,
-                "prompt": prompt,
-                "size": api_size,
-            }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {PUBLIC_API_KEY}",
-                },
-                method="POST",
-            )
+            if source_path:
+                url = f"{PUBLIC_API_BASE_URL}/images/edits"
+                fields = {
+                    "model": model_id,
+                    "prompt": prompt,
+                }
+                if api_size and api_size != "auto":
+                    fields["size"] = api_size
+                body_bytes, content_type = build_multipart_image_edit_body(
+                    fields=fields,
+                    file_field="image",
+                    file_path=source_path,
+                )
+                req = urllib.request.Request(
+                    url,
+                    data=body_bytes,
+                    headers={
+                        "Content-Type": content_type,
+                        "Authorization": f"Bearer {PUBLIC_API_KEY}",
+                    },
+                    method="POST",
+                )
+            else:
+                url = f"{PUBLIC_API_BASE_URL}/images/generations"
+                payload = {
+                    "model": model_id,
+                    "prompt": prompt,
+                    "size": api_size,
+                }
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {PUBLIC_API_KEY}",
+                    },
+                    method="POST",
+                )
+
             with urllib.request.urlopen(req, timeout=120) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
 
@@ -904,6 +1454,7 @@ class ZImageGUI:
         phase = "conditioning"
         exit_code = -1
         child_env = self._build_backend_env(backend)
+        output_tail: list[str] = []
 
         try:
             self.process = subprocess.Popen(
@@ -917,6 +1468,10 @@ class ZImageGUI:
             assert self.process.stdout is not None
             for line in self.process.stdout:
                 line = line.strip()
+                if line:
+                    output_tail.append(line)
+                    if len(output_tail) > 25:
+                        output_tail.pop(0)
                 if "computing condition graph" in line:
                     phase = "conditioning"
                     self.root.after(
@@ -969,7 +1524,10 @@ class ZImageGUI:
             self.root.after(0, self._on_finished, -1, output_file, str(exc))
             return
 
-        self.root.after(0, self._on_finished, exit_code, output_file, None)
+        err_msg = None
+        if exit_code != 0 and output_tail:
+            err_msg = "\n".join(output_tail[-10:])
+        self.root.after(0, self._on_finished, exit_code, output_file, err_msg)
 
     def _on_finished(self, exit_code: int, output_file: str, error_msg: str | None):
         self._stop_timer()
@@ -985,7 +1543,11 @@ class ZImageGUI:
             messagebox.showerror("Execution Error", error_msg)
         elif exit_code == 0 and os.path.exists(output_file):
             self.last_image_path = output_file
+            self.showing_source_preview = False
             self.view_btn.config(state=tk.NORMAL)
+            if hasattr(self, "use_last_btn"):
+                self.use_last_btn.config(state=tk.NORMAL)
+            self._update_compare_button_state()
             self.file_label_var.set(os.path.basename(output_file))
             self._complete_stage("conditioning")
             self._complete_stage("denoising")

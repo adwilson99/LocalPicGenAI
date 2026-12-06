@@ -26,6 +26,23 @@ As model architectures, quantization, and inference engines advance, the goal is
 - **Interactive Installer & Setup Wizard:** Installs app files and a local `.venv`, creates a `localpicgenai` launcher in `~/.local/bin`, compiles `sd-cli` for your hardware, and downloads the required model files with progress, retry/resume support, and a toggleable details log.
 - **Presets & `.env` Configuration:** Configurable Normal, Preview, and Icon presets (dimensions, steps, and filename prefixes), output folder path, and theme settings stored in `.env`.
 - **Live Stage Progress & Quick Actions:** Tracks conditioning, denoising steps, and VAE decoding in real time, with one-click **View Image** and **Open Folder** via `xdg-open`.
+- **Edit Image (`Image-to-Image`):** Load an image from disk (*Browse Image...*) or reuse the previous result (*Use Last Output*), enter editing instructions, and compare results against the original (*Show Original* / *Show Edited*).
+- **Streamlined Edit UI:** Switching to the **Edit Image** tab hides generate-mode presets to give more vertical space for source previews, instructions, and output viewing.
+- **Setup Wizard:** Configure paths, GPU/CPU backend, theme, and optional public API settings via `.env`.
+
+## Image Editing Guide
+
+When using **Edit Image**, small changes in **Edit Strength** and phrasing can dramatically affect how much of the original image is preserved:
+
+1. **Choose a Source Image:** Click **Browse Image...** to pick a local image, or click **Use Last Output** to iterate on your most recent generation. Dimensions automatically snap to multiples of 16 for local diffusion/VAE compatibility.
+2. **Write Clear Change + Keep Instructions:** State both what should change and what should stay the same.
+   - *Example:* `change hair color to vibrant pink, keep face, outfit, and background unchanged`
+   - *Example:* `adjust lighting to warm golden hour sunlight, keep subject and scene details intact`
+3. **Pick the Right Edit Strength:**
+   - **Subtle (`~0.40`):** Best for minor color shifts, lighting adjustments, or small detail tweaks while keeping most of the original intact.
+   - **Balanced (`~0.60`, default):** Good middle ground for targeted edits; explicitly name elements you want preserved so they do not drift.
+   - **Creative (`~0.80`+):** Allows major transformations, but can heavily alter faces, clothing, poses, or background objects—even if you ask to keep them. If a subject or person changes too much, lower **Edit Strength** and tighten your prompt.
+4. **Compare & Iterate:** After an edit finishes, use **Show Original** / **Show Edited** to inspect changes, or click **Use Last Output** to chain refinements.
 
 ## Quick Start
 
@@ -85,3 +102,8 @@ This code is intended to be helpful with minimal fuss.
   Yes, it uses Chinese open-weight AI models, and I don't have a problem with that. Once downloaded, they run 100% locally on your own hardware—if you don't believe me, unplug your Ethernet or turn off Wi-Fi and you can still generate images.
 - **Are there content filters or safety guardrails on the local models?**
   No. There are no safeguards built into these local models—if you ask for inappropriate images, you will get inappropriate images. **YOU HAVE BEEN WARNED!**
+- **Do I get Free AI Tokens???**
+  Only if you're using the local models, then everything is free, but if you put in **YOUR API KEY** to use the public model, IT WILL CONSUME YOUR TOKENS!!! and remember generating or editing images using AI isn't cheap!!! thats why we gave you the local option.
+- **Can I Sell the Images generated** 
+  Only if you use the local models that we recommended, those follow MIT or Apache 2.0 licenses which allow you to sell the outputed images.  If editing an image, make sure you own the rights to the image first!
+  If you put in your own API key, then your rights depend on whatever public AI you're using and whatever plan you signed up for.
